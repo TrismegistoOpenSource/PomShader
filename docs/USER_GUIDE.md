@@ -3,13 +3,16 @@
 POM Shader adds height-map relief with parallax occlusion mapping to a material, in EEVEE and in Cycles. It
 creates only native nodes: the saved file opens and renders the same where the add-on is not installed.
 
-Requires Blender 5.1 or later (tested on 5.1 and 5.2 LTS, on macOS, Windows and Linux).
+Requires Blender 5.1 or later.
 
 ## Install
 
 Download `pom_shader-<version>.zip` from the releases page and drag it into the Blender window. Or: Edit →
 Preferences → Extensions → top-right menu → **Install from Disk…** → pick the zip. The extension turns on by
-itself ("POM Shader").
+itself ("POM Shader"). Open the add-on preferences and expand **Licenses** to read the license offline.
+
+For files made with 1.0.0, press **Update** once on each material to switch to live height sampling.
+**Upgrade Groups** alone updates the shared shaders and distance settings while keeping the existing maps.
 
 ## What the add-on puts in your material
 
@@ -26,9 +29,11 @@ shader you only see:
 
 The add-on's own nodes sit in a **POM Shader** frame below your nodes, so they do not mix with yours.
 
-Inside the group, the two images "Height data" and "Slope data" are **computed** from your height. To change the
-height, change the image in your height node outside the group, or in **Source** → *Height* (the two always
-show the same image; the last one you change wins), then press **Update**: the data is computed again.
+The shader reads your **Height Map** directly. Painting, reloading or replacing the image in a UV image
+node changes the relief immediately. Normals and crevice shading use neighboring pixels from the same
+image. Press **Update** after changing the image dimensions, the height channel or the range of a signed
+displacement map. For **Unwrapped Atlas**, the add-on packs a UV border mask into the file to protect
+island seams. The height stays live.
 
 **Repeat**, **Shift** and **Rotate** (panel **Texture**) are the same values as the node's Tiling. They apply to every texture the group reads and to the height, on top of your own Mapping node if you have
 one; Update and anti-tiling keep it. Press **Tab** on the group node to look inside. **Remove** deletes the group and the zones and puts the material
@@ -40,14 +45,23 @@ back exactly as it was.
 2. If the material already has the height (an Image Texture with "height", "disp" or "bump" in its name, or
    linked to Displacement or Bump), nothing else is needed. Otherwise pick it in **Texture** → *Height Map*.
    Set the height texture to **Non-Color**.
-3. Press **Apply**. The first time the add-on prepares its maps (progress bar, Esc to cancel) and saves them in
-   `rpom_cache` next to the `.blend` file: save the file first, so the maps travel with the project.
+3. Press **Apply**. By default this creates the shader without writing any texture files.
 4. Adjust **Displacement** → *Depth* (in meters) and *Surface Level*: they change at once, without applying again.
 5. **Remove** puts the material back exactly as it was.
 
-There is **one Update button** for everything: after you change an option in **Quality**, **Advanced**,
-**Shadows** (the light) or **Anti-Tiling**, press **Update**. The sliders (repeat, depth, shadow strength…) change
-live.
+Press **Update** after changing the quality preset, light, advanced settings or anti-tiling.
+Repeat, depth, shadow strength and fade distances change live.
+
+**Advanced → Precompute Maps** is optional. Enable it and press **Update** to write static EXR maps to
+`rpom_cache`. This mode needs another **Update** after edits. Turn it off and press **Update** to return
+to live sampling. **Bake and Apply** is a separate high-poly to low-poly operation.
+
+### Camera distance
+
+Relief stays at full strength through **50 m**, fades smoothly to half strength at **75 m** and reaches
+zero at **100 m**. The same fade controls the POM normal, self-shadow and crevice shading. The shader
+uses the scene unit scale. **Quality → Fade From (m)** can delay the start. Set **Gone At (m)** above
+the start or the shader will use a 50 m transition. Existing custom ranges are kept where possible.
 
 If the height is linked to the material's Displacement output, Apply disconnects that link (a warning says so):
 real displacement and POM would add up.

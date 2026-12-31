@@ -139,6 +139,37 @@ class MapsJob:
     cancelled: bool = False
 
 
+def live_range(image, channel, kind):
+    if kind == "UNIT" or (kind == "AUTO" and not image.is_float):
+        return None
+    h = image_io.height_from_pixels(image_io.read_pixels(image), channel)
+    lo, hi = float(np.nanmin(h)), float(np.nanmax(h))
+    if not np.isfinite((lo, hi)).all():
+        raise ValueError(tr("Invalid height range"))
+    if kind == "AUTO" and lo >= -1e-6 and hi <= 1.0 + 1e-6:
+        return None
+    return lo, hi - lo
+
+
+def atlas_mask(mat, image, warnings):
+    prefs = preferences.get()
+    limit = mat.rpom.data_resolution or (prefs.data_resolution if prefs else 4096)
+    w, h = image.size
+    h, w = maps.data_size(h, w, limit)
+    tri_uv, islands = atlas_triangles(mat, mat.rpom.uv_map)
+    raster = sdf.rasterize(tri_uv, islands, w, h)
+    if raster.overlap_texels:
+        warnings.append(tr("atlas with {} overlapping texels: the island border is unreliable there", raster.overlap_texels))
+    data = np.ones((h, w, 4), dtype=np.float32)
+    data[..., 0] = sdf.border_distance(raster.labels)
+    mask = bpy.data.images.new("POM UV borders " + mat.name, w, h, float_buffer=True)
+    mask.colorspace_settings.name = "Non-Color"
+    mask.pixels.foreach_set(data.ravel())
+    mask.pack()
+    mask["rpom_uv_mask"] = True
+    return mask
+
+
 def collect(mat: bpy.types.Material, image: bpy.types.Image, uv_scale: float) -> MapsJob:
     st = mat.rpom
     prefs = preferences.get()

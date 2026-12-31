@@ -7,6 +7,7 @@ from bpy.props import (BoolProperty, EnumProperty, FloatProperty, FloatVectorPro
                        StringProperty)
 
 from .core.presets import DEFAULT_PRESET, PRESETS
+from .graph.signature import FADE_END_M, FADE_START_M
 
 BORDER_ITEMS = [
     ("TILING", "Repeating", "The texture repeats: no borders (floors, walls)"),
@@ -85,12 +86,28 @@ def _live_tiling(self, context):
     node.inputs["Tiling Rotation"].default_value = self.tiling_rotation
 
 
+def _live_height(self, context):
+    mat = self.id_data
+    group = _group_node(mat)
+    if not group or not self.height_image or self.precompute:
+        return
+    if "Live Height" in group.inputs:
+        tex = mat.node_tree.nodes.get(self.height_node)
+        if tex and tex.bl_idname == "ShaderNodeTexImage":
+            tex.image = self.height_image
+            self.height_used = self.height_image.name
+    elif group.node_tree:
+        for tex in group.node_tree.nodes:
+            if tex.bl_idname == "ShaderNodeTexImage" and tex.label == "Live height":
+                tex.image = self.height_image
+
+
 def _poll_light(self, obj):
     return obj.type == "LIGHT"
 
 
 class RPOM_MaterialSettings(bpy.types.PropertyGroup):
-    height_image: PointerProperty(name="Height Map", type=bpy.types.Image,
+    height_image: PointerProperty(name="Height Map", type=bpy.types.Image, update=_live_height,
                                   description="Gray image of the relief (displacement). Empty = found by itself")
     height_node: StringProperty(name="Height Node", description="Image Texture node holding the height")
     height_used: StringProperty(options={"HIDDEN"})
@@ -128,10 +145,10 @@ class RPOM_MaterialSettings(bpy.types.PropertyGroup):
                                           "Higher = deeper look at low angles")
     edge_fade: FloatProperty(name="Island Edge Fade (px)", min=0.0, soft_max=64.0, default=4.0,
                              update=_live("edge_fade"), description="Atlas only: fades the relief near UV seams")
-    fade_start: FloatProperty(name="Fade From", subtype="DISTANCE", unit="LENGTH", min=0.0, default=20.0,
-                              update=_live("fade_start"), description="Distance where the relief starts to fade")
-    fade_end: FloatProperty(name="Gone At", subtype="DISTANCE", unit="LENGTH", min=0.0, default=60.0,
-                            update=_live("fade_end"), description="Distance where the relief is gone (saves time)")
+    fade_start: FloatProperty(name="Fade From (m)", min=FADE_START_M, default=FADE_START_M,
+                              update=_live("fade_start"), description="Full relief up to this camera distance in meters")
+    fade_end: FloatProperty(name="Gone At (m)", min=FADE_START_M, default=FADE_END_M,
+                            update=_live("fade_end"), description="Camera distance in meters where relief disappears")
     grazing_min: FloatProperty(name="Side-View Limit", min=0.001, max=1.0, default=0.04,
                                update=_live("grazing_min"),
                                description="Below this viewing angle the effect stops growing. Lower = deeper at "
@@ -153,6 +170,8 @@ class RPOM_MaterialSettings(bpy.types.PropertyGroup):
     cavity_strength: FloatProperty(name="Strength", min=0.0, max=1.0, default=0.5, subtype="FACTOR",
                                    update=_live("cavity_strength"), description="How dark the crevices are")
 
+    precompute: BoolProperty(name="Precompute Maps", default=False,
+                             description="Write static EXR maps instead of sampling the live height texture")
     data_resolution: IntProperty(name="Map Resolution", min=0, max=16384, default=0,
                                  description="Size of the data computed from the height map. 0 = from the preferences")
 

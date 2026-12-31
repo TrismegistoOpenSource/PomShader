@@ -6,7 +6,7 @@ import bpy
 
 from .groups import frame, main, march_linear, normal, refine, setup, shadow
 
-GROUP_VERSION = 2
+GROUP_VERSION = 3
 
 MODULES = (frame, setup, march_linear, refine, normal, shadow, main)
 NAMES = tuple(m.NAME for m in MODULES)
@@ -15,7 +15,7 @@ MAIN = main.NAME
 
 def find(name: str) -> bpy.types.NodeTree | None:
     for tree in bpy.data.node_groups:
-        if tree.bl_idname == "ShaderNodeTree" and tree.get("rpom_group") == name:
+        if not tree.library and tree.bl_idname == "ShaderNodeTree" and tree.get("rpom_group") == name:
             return tree
     return None
 
@@ -25,7 +25,7 @@ def version_of(tree: bpy.types.NodeTree) -> int:
 
 
 def outdated() -> list[bpy.types.NodeTree]:
-    return [t for t in bpy.data.node_groups if t.get("rpom_group") and version_of(t) < GROUP_VERSION]
+    return [t for t in bpy.data.node_groups if not t.library and t.get("rpom_group") and version_of(t) < GROUP_VERSION]
 
 
 def _clear(tree: bpy.types.NodeTree) -> None:

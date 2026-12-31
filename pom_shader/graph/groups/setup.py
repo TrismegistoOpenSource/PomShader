@@ -5,7 +5,7 @@ from __future__ import annotations
 import bpy
 
 from ..builder import Builder
-from ..signature import BIG_UV, BORDER_ATLAS
+from ..signature import BIG_UV, BORDER_ATLAS, FADE_END_M, FADE_START_M
 
 NAME = "RPOM_Setup"
 DEPENDS: tuple[str, ...] = ()
@@ -23,6 +23,24 @@ def _uv_velocity(b: Builder, tu, tv, r):
     return b.combine(du, dv, 0.0)
 
 
+def _distance_fade(b: Builder, start, end):
+    scale = b.node("ShaderNodeValue", "Meters per scene unit").outputs[0]
+    scale.default_value = 1.0
+    driver = scale.driver_add("default_value").driver
+    driver.type = "AVERAGE"
+    variable = driver.variables.new()
+    variable.type = "CONTEXT_PROP"
+    target = variable.targets[0]
+    target.context_property = "ACTIVE_SCENE"
+    target.data_path = "unit_settings.scale_length"
+    cam = b.node("ShaderNodeCameraData")
+    meters = b.mul(cam.outputs["View Distance"], scale)
+    start = b.math("MAXIMUM", start, FADE_START_M)
+    valid = b.math("GREATER_THAN", end, start)
+    end = b.mix(valid, b.add(start, FADE_END_M - FADE_START_M), end)
+    return b.sub(1.0, b.smoothstep(meters, start, end))
+
+
 def build(tree: bpy.types.NodeTree) -> None:
     b = Builder(tree, "su")
     uv0 = b.inp("UV", "VECTOR")
@@ -34,8 +52,8 @@ def build(tree: bpy.types.NodeTree) -> None:
     c_min = b.inp("Grazing Min", "FLOAT", 0.08, 0.001, 1.0)
     max_off = b.inp("Max Offset", "FLOAT", 64.0, 0.0, 1e6)
     res = b.inp("Resolution", "FLOAT", 1024.0, 1.0, 1e6)
-    fade_start = b.inp("Fade Start", "FLOAT", 20.0, 0.0, 1e9)
-    fade_end = b.inp("Fade End", "FLOAT", 60.0, 0.0, 1e9)
+    fade_start = b.inp("Fade Start", "FLOAT", FADE_START_M, FADE_START_M, 1e9)
+    fade_end = b.inp("Fade End", "FLOAT", FADE_END_M, FADE_START_M, 1e9)
     mode = b.inp("Border Mode", "INT", 0, 0, 3)
     sdf0 = b.inp("SDF", "FLOAT", BIG_UV)
     edge_fade = b.inp("Edge Fade", "FLOAT", 4.0, 0.0, 1e6)
@@ -49,8 +67,7 @@ def build(tree: bpy.types.NodeTree) -> None:
         c = b.math("MAXIMUM", b.dot(incoming, normal), c_min, label="c = max(V·N, c_min)")
 
     with b.frame("Effective depth"):
-        cam = b.node("ShaderNodeCameraData")
-        dist_fade = b.sub(1.0, b.smoothstep(cam.outputs["View Distance"], fade_start, fade_end))
+        dist_fade = _distance_fade(b, fade_start, fade_end)
         front = b.sub(1.0, geo.outputs["Backfacing"])
         is_atlas = b.math("COMPARE", mode, float(BORDER_ATLAS), 0.1, label="atlas")
         edge = b.smoothstep(sdf0, 0.0, b.div(edge_fade, res))
@@ -76,5 +93,6 @@ def build(tree: bpy.types.NodeTree) -> None:
     b.out("UV Bottom", "VECTOR", uv_bot)
     b.out("S", "VECTOR", s)
     b.out("Depth", "FLOAT", d_eff)
+    b.out("Distance Fade", "FLOAT", dist_fade)
     b.out("Xi", "FLOAT", xi)
     b.layout()

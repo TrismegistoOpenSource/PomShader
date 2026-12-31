@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "pom_shader"
-version = "1.0.0"
+version = "1.1.0"
 name = "POM Shader"
 tagline = "Parallax occlusion mapping with native shader nodes"
 maintainer = "TrismegistoOpenSource"
@@ -22,7 +22,7 @@ copyright = [
 ]
 
 [permissions]
-files = "Writes precomputed EXR maps next to the blend file"
+files = "Writes optional maps, photogrammetry bakes and reports"
 
 [build]
 paths_exclude_pattern = [

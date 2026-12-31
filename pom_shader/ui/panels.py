@@ -199,7 +199,9 @@ class RPOM_PT_advanced(_Sub, bpy.types.Panel):
         col = layout.column(align=True)
         col.prop(st, "channel")
         col.prop(st, "source_kind")
-        col.prop(st, "data_resolution")
+        col.prop(st, "precompute")
+        if st.precompute or st.border_mode == "ATLAS":
+            col.prop(st, "data_resolution")
         col.prop(st, "edge_fade")
         sc = context.scene.rpom
         box = layout.box()

@@ -21,7 +21,7 @@ from . import common
 
 LOG = log.get("bake")
 FAR_FROM_ORIGIN = 10_000.0
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 
 @dataclass

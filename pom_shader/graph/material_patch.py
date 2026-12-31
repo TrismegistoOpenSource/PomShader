@@ -10,7 +10,7 @@ import bpy
 from ..utils.i18n import tr
 from . import registry
 from .builder import _SOCKET_TYPES, Builder, set_subtype, sock
-from .signature import BORDER_MODES, COLOR_INPUTS, COLOR_OUTPUTS
+from .signature import BORDER_MODES, COLOR_INPUTS, COLOR_OUTPUTS, FADE_END_M, FADE_START_M
 from .source import SourceSpec, build_hex_source, build_source
 
 PATCH_KEY = "rpom_patch"
@@ -169,8 +169,8 @@ class Settings:
     max_offset: float = 256.0
     edge_fade: float = 4.0
     resolution: float = 1024.0
-    fade_start: float = 20.0
-    fade_end: float = 60.0
+    fade_start: float = FADE_START_M
+    fade_end: float = FADE_END_M
     c_min: float = 0.04
     uniform_scale: float = 1.0
     frame_mode: str = "AUTO"
@@ -185,6 +185,10 @@ class Settings:
     height_node: str = ""
     disconnect_displacement: bool = True
     hex: dict | None = None
+    live_channel: str = ""
+    height_min: float = 0.0
+    height_span: float = 1.0
+    border_image: str = ""
 
     def group_inputs(self) -> dict:
         return {
@@ -281,7 +285,7 @@ def _legacy_teardown(mat: bpy.types.Material) -> bool:
     return found
 
 
-def teardown(mat: bpy.types.Material) -> Patch | None:
+def teardown(mat: bpy.types.Material, keep_border: str = "") -> Patch | None:
     _legacy_teardown(mat)
     patch = read_patch(mat)
     if patch is None:
@@ -294,6 +298,11 @@ def teardown(mat: bpy.types.Material) -> Patch | None:
     tree = bpy.data.node_groups.get(patch.container)
     if tree is not None and tree.get("rpom_container") is not None:
         bpy.data.node_groups.remove(tree)
+    mask_name = patch.settings.get("border_image")
+    if mask_name and mask_name != keep_border:
+        mask = bpy.data.images.get(mask_name)
+        if mask and mask.get("rpom_uv_mask") and not mask.users:
+            bpy.data.images.remove(mask)
     for fn, fs, tn, ts in patch.links_removed:
         a, b = nt.nodes.get(fn), nt.nodes.get(tn)
         if a is None or b is None:
@@ -328,6 +337,32 @@ def tiling_values(mat: bpy.types.Material) -> tuple[tuple, tuple, float]:
     return (sx, sy, 1.0), (ox, oy, 0.0), rp.tiling_rotation
 
 
+def upgrade_distances(mat: bpy.types.Material) -> None:
+    patch = read_patch(mat)
+    node = mat.node_tree.nodes.get(PREFIX + "main")
+    if not patch or patch.group_version >= 3 or not patch.settings or not node or "Fade Start" not in node.inputs:
+        return
+    scale = bpy.context.scene.unit_settings.scale_length
+    start, end = (node.inputs[name].default_value for name in ("Fade Start", "Fade End"))
+    if (start, end) == (20.0, 60.0):
+        start, end = FADE_START_M, FADE_END_M
+    else:
+        start, end = max(FADE_START_M, start * scale), end * scale
+        if end <= start:
+            end = start + FADE_END_M - FADE_START_M
+    for name, prop, value in (("Fade Start", "fade_start", start), ("Fade End", "fade_end", end)):
+        item = node.node_tree.interface.items_tree[name]
+        item.subtype = "NONE"
+        item.min_value = FADE_START_M
+        item.default_value = value
+        node.inputs[name].default_value = value
+        patch.settings[prop] = value
+        if hasattr(mat, "rpom"):
+            setattr(mat.rpom, prop, value)
+    patch.group_version = registry.GROUP_VERSION
+    _write_patch(mat, patch)
+
+
 def sync_from_node(mat: bpy.types.Material) -> None:
     from ..props import LIVE_INPUTS
 
@@ -335,6 +370,7 @@ def sync_from_node(mat: bpy.types.Material) -> None:
     node = mat.node_tree.nodes.get(PREFIX + "main") if mat.node_tree else None
     if rp is None or node is None or node.node_tree is None or node.node_tree.get("rpom_container") is None:
         return
+    upgrade_distances(mat)
     for prop, name in LIVE_INPUTS.items():
         s_in = node.inputs.get(name)
         if s_in is None or (prop == "shadow_strength" and not rp.shadow) or (prop == "cavity_strength" and not rp.cavity):
@@ -386,6 +422,7 @@ class _Patcher:
         self._pending_out: list[tuple[str, list[bpy.types.NodeSocket]]] = []
         self._params: list[tuple[str, object]] = []
         self._names: set[str] = set()
+        self.height_input = None
         self._settings_panel = None
         self._tiling = self._tiling_inputs()
 
@@ -627,7 +664,10 @@ def _textures(p: _Patcher, a: Analysis, base_uv, eval_uv, uv_name: str, darken) 
     shadow_ptrs = _shadow_targets(a) if darken is not None else set()
     served: set[int] = set()
     by_chain: dict[tuple[str, ...], list[TextureUse]] = {}
-    for t in a.textures:
+    uses = list(a.textures)
+    if p.height_input is not None:
+        uses.extend(t for t in a.all_textures if t.node.name == s.height_node and t not in uses)
+    for t in uses:
         if t.node.name.startswith(PREFIX):
             continue
         if t.other_coords:
@@ -636,7 +676,7 @@ def _textures(p: _Patcher, a: Analysis, base_uv, eval_uv, uv_name: str, darken) 
         if not _same_map(t.uv_map, uv_name, default_uv):
             p.patch.warnings.append(tr("{}: uses UV map '{}', left without parallax", t.node.name, t.uv_map))
             continue
-        if s is not None and t.node.name == s.height_node and _feeds_only(
+        if s is not None and p.height_input is None and t.node.name == s.height_node and _feeds_only(
                 t.node, {"ShaderNodeDisplacement", "ShaderNodeBump"}):
             continue
         key = tuple(n.name for n in _vector_chain(t.node))
@@ -662,7 +702,13 @@ def _textures(p: _Patcher, a: Analysis, base_uv, eval_uv, uv_name: str, darken) 
             is_normal = _feeds_normal_map(t.node)
             name = t.node.label or t.node.name
             closure, consumers = _wrap(p, t.node)
-            clos = p.feed(closure, name)
+            if p.height_input is not None and t.node.name == s.height_node:
+                p._pending_in.append((closure, p.height_input.identifier))
+                clos = p.height_input
+                if not any(consumers.values()):
+                    continue
+            else:
+                clos = p.feed(closure, name)
             if tile is None:
                 ev = b.evaluate(clos, [("uv", "VECTOR", st)], COLOR_OUTPUTS, label=f"Read: {name}")
                 outs = {"Color": ev["color"], "Alpha": ev["alpha"]}
@@ -705,7 +751,14 @@ def _pom(p: _Patcher, a: Analysis):
         mapping=mapping,
         uniform_scale=_mapping_scale(mapping, p.patch.warnings),
         origin=height_use.node.image.name if height_use else "",
+        live_channel=s.live_channel, height_min=s.height_min, height_span=s.height_span,
+        border=bpy.data.images.get(s.border_image) if s.border_image else None,
     )
+    if (s.live_channel and height_use and not height_use.other_coords
+            and _same_map(height_use.uv_map, s.uv_map, p.patch.default_uv)):
+        item = p.tree.interface.new_socket(p._unique("Live Height"), in_out="INPUT", socket_type="NodeSocketClosure")
+        p.height_input = b.group_input().outputs[item.identifier]
+        spec.live_source = p.height_input
     spec.pre = p.tile
     spec.uniform_scale = b.mul(p.tiling_scale(), spec.uniform_scale)
     if s.hex:
@@ -791,7 +844,11 @@ def _darken_rest(p: _Patcher, a: Analysis, darken, served: set[int]) -> None:
 def build(mat: bpy.types.Material, s: Settings | None, hexs: dict | None, default_uv: str = "") -> Patch | None:
     if mat.library is not None:
         raise ValueError(tr("material linked from a library: read only"))
-    teardown(mat)
+    if registry.outdated():
+        from ..ops.upgrade import upgrade_all
+
+        upgrade_all()
+    teardown(mat, s.border_image if s else "")
     if s is None and hexs is None:
         return None
     a = analyze(mat)

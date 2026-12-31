@@ -108,13 +108,27 @@ class ShaderMap:
         return (ref.sample_bilinear(self.h, uv, self.wrap) - self.ref_plane) * self.depth
 
 
+def _height_image(mat, settings):
+    if settings.get("live_channel"):
+        node = mat.node_tree.nodes.get(settings["height_node"])
+        if node is not None and node.image is not None:
+            return node.image
+        if mat.rpom.height_image:
+            return mat.rpom.height_image
+    return bpy.data.images[settings["march_image"]]
+
+
 def shader_map(mat: bpy.types.Material) -> ShaderMap:
     patch = mp.read_patch(mat)
     if patch is None:
         raise ValueError(tr("{}: POM not applied", mat.name))
     node = mat.node_tree.nodes["rpom_main"]
-    img = bpy.data.images[patch.settings["march_image"]]
-    h = image_io.read_pixels(img)[..., 0].astype(np.float64)
+    settings = patch.settings
+    pixels = image_io.read_pixels(_height_image(mat, settings))
+    h = image_io.height_from_pixels(pixels, settings.get("live_channel") or "R").astype(np.float64)
+    if settings.get("live_channel"):
+        span = settings["height_span"]
+        h = np.clip((h - settings["height_min"]) / span, 0.0, 1.0) if span else np.zeros_like(h)
     return ShaderMap(h, float(node.inputs["Depth"].default_value), float(node.inputs["Reference Plane"].default_value),
                      patch.settings["border_mode"] == "TILING")
 
@@ -198,13 +212,16 @@ def _uv_emission_material(name: str, uv_socket_fn):
 def e2_screen(low: bpy.types.Object, mat: bpy.types.Material, sm: ShaderMap, rs: ReportSettings,
               mm_per_texel: float, out_dir: str) -> dict:
     from ..graph.builder import Builder
-    from ..graph.source import SourceSpec, build_source
+    from ..graph.source import SourceSpec, build_source, live_height
 
     patch = mp.read_patch(mat)
     g_src = mat.node_tree.nodes["rpom_main"]
-    march = bpy.data.images[patch.settings["march_image"]]
+    march = _height_image(mat, patch.settings)
     shade = bpy.data.images.get(patch.settings["shade_image"])
     ext = "REPEAT" if sm.wrap else "EXTEND"
+    spec = SourceSpec(march, shade, ext, live_channel=patch.settings.get("live_channel", ""),
+                      height_min=patch.settings.get("height_min", 0.0), height_span=patch.settings.get("height_span", 1.0),
+                      border=bpy.data.images.get(patch.settings.get("border_image", "")))
     res_map = max(march.size)
     uv_name = common.resolve_uv_name(low.data, patch.settings["uv_map"]) or ""
     labels = None
@@ -224,7 +241,7 @@ def e2_screen(low: bpy.types.Object, mat: bpy.types.Material, sm: ShaderMap, rs:
             if hasattr(s, "default_value") and not s.is_linked and s.name in g.inputs:
                 g.inputs[s.name].default_value = s.default_value
         g.inputs["Dither"].default_value = 0.0
-        nt.links.new(build_source(b, SourceSpec(march, shade, ext)), g.inputs["Source"])
+        nt.links.new(build_source(b, spec), g.inputs["Source"])
         nt.links.new(uvn.outputs["UV"], g.inputs["UV"])
         nt.links.new(tan.outputs["Tangent"], g.inputs["Tangent"])
         nt.links.new(g.outputs["Parallax UV"], color_in)
@@ -232,16 +249,20 @@ def e2_screen(low: bpy.types.Object, mat: bpy.types.Material, sm: ShaderMap, rs:
     def disp_fn(m, nt, color_in, out):
         uvn = nt.nodes.new("ShaderNodeUVMap")
         uvn.uv_map = uv_name
-        tex = nt.nodes.new("ShaderNodeTexImage")
-        tex.image, tex.extension, tex.interpolation = march, ext, "Linear"
-        sep = nt.nodes.new("ShaderNodeSeparateColor")
+        if spec.live_channel:
+            height = live_height(Builder(nt, "e2_"), spec, uvn.outputs[0])
+        else:
+            tex = nt.nodes.new("ShaderNodeTexImage")
+            tex.image, tex.extension, tex.interpolation = march, ext, "Linear"
+            sep = nt.nodes.new("ShaderNodeSeparateColor")
+            nt.links.new(uvn.outputs[0], tex.inputs[0])
+            nt.links.new(tex.outputs[0], sep.inputs[0])
+            height = sep.outputs[0]
         disp = nt.nodes.new("ShaderNodeDisplacement")
         disp.space = "WORLD"
         disp.inputs["Midlevel"].default_value = sm.ref_plane
         disp.inputs["Scale"].default_value = sm.depth
-        nt.links.new(uvn.outputs[0], tex.inputs[0])
-        nt.links.new(tex.outputs[0], sep.inputs[0])
-        nt.links.new(sep.outputs[0], disp.inputs["Height"])
+        nt.links.new(height, disp.inputs["Height"])
         nt.links.new(disp.outputs[0], out.inputs["Displacement"])
         nt.links.new(uvn.outputs[0], color_in)
         m.displacement_method = "DISPLACEMENT"

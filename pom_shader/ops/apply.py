@@ -50,7 +50,7 @@ def prepare_frames(mat: bpy.types.Material) -> tuple[list[str], float]:
     return modes, scales[len(scales) // 2]
 
 
-def settings_for(mat: bpy.types.Material, march: bpy.types.Image, shade: bpy.types.Image, height_node: str,
+def settings_for(mat: bpy.types.Material, march: bpy.types.Image, shade: bpy.types.Image | None, height_node: str,
                  uniform_scale: float, depth: float, ref: float | None, resolution: int) -> mp.Settings:
     st = mat.rpom
     pr = presets.PRESETS[st.preset]
@@ -60,7 +60,7 @@ def settings_for(mat: bpy.types.Material, march: bpy.types.Image, shade: bpy.typ
     if st.shadow and st.light is not None:
         helper = light_link.ensure_helper(st.light).name
     return mp.Settings(
-        march_image=march.name, shade_image=shade.name, uv_map=st.uv_map, border_mode=st.border_mode,
+        march_image=march.name, shade_image=shade.name if shade else "", uv_map=st.uv_map, border_mode=st.border_mode,
         depth=depth, ref_plane=st.ref_plane if ref is None else ref,
         steps=st.steps_override or presets.steps_for(st.preset, st.target),
         refine=st.refine_override or pr.refine, dither=1.0 if st.dither else 0.0, max_offset=st.max_offset,
@@ -80,15 +80,32 @@ class _Run:
         a = _analysis_for(mat)
         self.image, self.height_node = common.resolve_height(mat, a)
         self.modes, self.scale = prepare_frames(mat)
-        self.job = common.collect(mat, self.image, self.scale)
-        self.cached = self.job.entry.exists()
+        if min(self.image.size) <= 0:
+            raise ValueError(tr("empty or not loaded image: {}", self.image.name))
+        self.job = common.collect(mat, self.image, self.scale) if mat.rpom.precompute else None
+        self.cached = self.job is not None and self.job.entry.exists()
 
     def compute(self, progress=None) -> None:
-        if not self.cached:
+        if self.job is not None and not self.cached:
             common.compute(self.job, progress)
 
     def finish(self) -> list[str]:
         mat, st = self.mat, self.mat.rpom
+        if self.job is None:
+            warnings = []
+            bounds = common.live_range(self.image, st.channel, st.source_kind)
+            if bounds is not None:
+                low, span = bounds
+                st.depth = span
+                st.ref_plane = min(1.0, max(0.0, -low / span)) if span else 0.0
+            st.maps_depth, st.cache_key, st.height_node = 0.0, "", self.height_node
+            s = settings_for(mat, self.image, None, self.height_node, self.scale, st.depth, None, max(self.image.size))
+            s.live_channel = st.channel
+            if bounds is not None:
+                s.height_min, s.height_span = bounds
+            if st.border_mode == "ATLAS":
+                s.border_image = common.atlas_mask(mat, self.image, warnings).name
+            return self._build(s, warnings)
         if self.cached:
             march, shade = common.load_cached(self.job.entry, self.job.image_name)
             meta = self.job.entry.read_meta()
@@ -104,9 +121,15 @@ class _Run:
         st.cache_key = self.job.entry.key
         st.height_node = self.height_node
         s = settings_for(mat, march, shade, self.height_node, self.scale, st.depth, ref_data, max(shape))
+        if self.job.cache_warning:
+            warnings.append(self.job.cache_warning)
+        return self._build(s, warnings)
+
+    def _build(self, s, warnings):
+        mat, st = self.mat, self.mat.rpom
         s.frame_mode = self.modes[0] if len(set(self.modes)) == 1 else "AUTO"
         patch = mp.build(mat, s, _hex_settings(mat), common.default_uv(mat))
-        all_warnings = list(dict.fromkeys(warnings + patch.warnings + ([self.job.cache_warning] if self.job.cache_warning else [])))
+        all_warnings = list(dict.fromkeys(warnings + patch.warnings))
         st.last_warnings = json.dumps(all_warnings, ensure_ascii=False)
         return all_warnings
 
@@ -191,7 +214,7 @@ class RPOM_OT_apply(bpy.types.Operator):
                 return {"CANCELLED"}
             self._report_done(warnings)
             return {"FINISHED"}
-        if self._run.cached:
+        if self._run.job is None or self._run.cached:
             self._report_done(self._run.finish())
             return {"FINISHED"}
         self._progress = 0.0

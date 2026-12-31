@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import bpy
 
 from .builder import Builder
-from .signature import SOURCE_INPUTS, SOURCE_OUTPUTS
+from .signature import BIG_UV, COLOR_OUTPUTS, SOURCE_INPUTS, SOURCE_OUTPUTS
 
 
 @dataclass
@@ -20,6 +20,11 @@ class SourceSpec:
     uniform_scale: object = 1.0
     pre: object = None
     origin: str = ""
+    live_channel: str = ""
+    live_source: object = None
+    height_min: float = 0.0
+    height_span: float = 1.0
+    border: bpy.types.Image | None = None
 
 
 def _scale(value):
@@ -69,7 +74,7 @@ def build_hex_source(b: Builder, spec: SourceSpec, hexs: dict, base_uv: bpy.type
                      hex_groups: dict) -> bpy.types.NodeSocket:
     from .groups import hextile
 
-    plain = build_source(b, SourceSpec(spec.march, spec.shade, spec.extension, spec.interpolation, None, 1.0))
+    plain = build_source(b, replace(spec, mapping=None, uniform_scale=1.0, pre=None))
     st0 = spec.pre(base_uv) if spec.pre is not None else base_uv
     if spec.mapping is not None:
         st0 = _copy_mapping(b, spec.mapping, st0)
@@ -98,22 +103,59 @@ def build_hex_source(b: Builder, spec: SourceSpec, hexs: dict, base_uv: bpy.type
     return zout.outputs["Closure"]
 
 
+def live_height(b: Builder, spec: SourceSpec, uv):
+    if spec.live_source is not None:
+        pixel = b.evaluate(spec.live_source, [("uv", "VECTOR", uv)], COLOR_OUTPUTS, label="Live height")
+        color, alpha = pixel["color"], pixel["alpha"]
+    else:
+        tex = b.node("ShaderNodeTexImage", "Live height", image=spec.march, extension=spec.extension)
+        b.link(uv, tex.inputs["Vector"])
+        color, alpha = tex.outputs["Color"], tex.outputs["Alpha"]
+    if spec.live_channel == "A":
+        h = alpha
+    elif spec.live_channel in {"R", "G", "B"}:
+        h = b.separate_color(color)["RGB".index(spec.live_channel)]
+    else:
+        h = b.dot(color, (0.2126, 0.7152, 0.0722))
+    if spec.height_min != 0.0 or spec.height_span != 1.0:
+        h = b.div(b.sub(h, spec.height_min), spec.height_span)
+    return b.clamp(h)
+
+
+def _live_outputs(b, spec, uv, scale, zout):
+    h = live_height(b, spec, uv)
+    width, height = spec.march.size
+
+    def neighbor(u, v):
+        return live_height(b, spec, b.vmath("ADD", uv, (u / width, v / height, 0.0)))
+
+    left, right = neighbor(-1, 0), neighbor(1, 0)
+    down, up = neighbor(0, -1), neighbor(0, 1)
+    du = b.mul(b.sub(right, left), width * 0.5)
+    dv = b.mul(b.sub(up, down), height * 0.5)
+    mean = b.mul(b.add(b.add(left, right), b.add(up, down)), 0.25)
+    cavity = b.sub(1.0, b.mul(b.sub(mean, h), 4.0, clamp=True))
+    b.link(h, zout.inputs["height"])
+    b.link(b.scale(b.combine(du, dv), scale), zout.inputs["grad"])
+    b.link(cavity, zout.inputs["cavity"])
+    if spec.border is not None:
+        distance = _texture(b, spec.border, spec, uv, "UV island borders")[0]
+        b.link(b.div(distance, scale), zout.inputs["sdf"])
+    else:
+        zout.inputs["sdf"].default_value = BIG_UV
+
+
 def build_source(b: Builder, spec: SourceSpec) -> bpy.types.NodeSocket:
-    zin = b.node("NodeClosureInput", "POM Shader: source")
-    zout = b.node("NodeClosureOutput", "POM Shader: source")
-    zin.pair_with_output(zout)
-    zout.input_items.clear()
-    zout.output_items.clear()
-    for name, kind in SOURCE_INPUTS:
-        zout.input_items.new(kind, name)
-    for name, kind in SOURCE_OUTPUTS:
-        zout.output_items.new(kind, name)
+    zin, zout = _zone(b, "POM Shader: source")
     uv = zin.outputs["uv"]
     if spec.pre is not None:
         uv = spec.pre(uv)
     if spec.mapping is not None:
         uv = _copy_mapping(b, spec.mapping, uv)
     s = _scale(spec.uniform_scale)
+    if spec.live_channel:
+        _live_outputs(b, spec, uv, s, zout)
+        return zout.outputs["Closure"]
     src = f"from {spec.origin}: change it outside, then Update" if spec.origin else "POM Shader"
     h, cone, sdf = _texture(b, spec.march, spec, uv, f"Height data {src}")
     b.link(h, zout.inputs["height"])

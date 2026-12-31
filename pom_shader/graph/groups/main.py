@@ -5,7 +5,7 @@ from __future__ import annotations
 import bpy
 
 from ..builder import Builder
-from ..signature import BORDER_CLIP, BORDER_SINGLE, SOURCE_OUTPUTS
+from ..signature import BORDER_CLIP, BORDER_SINGLE, FADE_END_M, FADE_START_M, SOURCE_OUTPUTS
 from . import frame, march_linear, normal, refine, setup, shadow
 
 NAME = "RPOM"
@@ -33,8 +33,10 @@ def _interface(b: Builder) -> dict:
     s["edge"] = b.inp("Edge Fade", "FLOAT", 4.0, 0.0, 1e6, p, "Fade near the borders, in texels")
     s["res"] = b.inp("Resolution", "FLOAT", 1024.0, 1.0, 1e6, p, "Data map resolution (px)")
     p = b.panel("Distance", closed=True)
-    s["fade_start"] = b.inp("Fade Start", "FLOAT", 20.0, 0.0, 1e9, p, subtype="Distance")
-    s["fade_end"] = b.inp("Fade End", "FLOAT", 60.0, 0.0, 1e9, p, subtype="Distance")
+    s["fade_start"] = b.inp("Fade Start", "FLOAT", FADE_START_M, FADE_START_M, 1e9, p,
+                            "Full relief up to this distance in meters")
+    s["fade_end"] = b.inp("Fade End", "FLOAT", FADE_END_M, FADE_START_M, 1e9, p,
+                          "Relief disappears at this distance in meters")
     p = b.panel("Shadow", closed=True)
     s["sh_strength"] = b.inp("Shadow Strength", "FLOAT", 0.0, 0.0, 1.0, p, subtype="Factor")
     s["sh_steps"] = b.inp("Shadow Steps", "INT", 8, 1, 128, p)
@@ -95,15 +97,16 @@ def build(tree: bpy.types.NodeTree, groups: dict[str, bpy.types.NodeTree]) -> No
     with b.frame("Hit point"):
         at_hit = b.evaluate(s["source"], [("uv", "VECTOR", uv_hit)], SOURCE_OUTPUTS, label="in uv_hit")
         d_eff = st.outputs["Depth"]
+        fade = st.outputs["Distance Fade"]
         nm = b.group(groups[normal.NAME], {"Tu": tu, "Tv": tv, "Normal": n, "Depth": d_eff,
                                            "Gradient": at_hit["grad"]})
         sh = b.group(groups[shadow.NAME], {
             "Source": s["source"], "UV": s["uv"], "UV Hit": uv_hit, "Height Hit": q_hit, "Tu": tu, "Tv": tv,
             "Normal": n, "Depth": d_eff, "Light Vector": s["light"], "Steps": s["sh_steps"],
-            "Sharpness": s["sh_sharp"], "Strength": s["sh_strength"], "Border Mode": s["mode"],
+            "Sharpness": s["sh_sharp"], "Strength": b.mul(s["sh_strength"], fade), "Border Mode": s["mode"],
             "SDF": at_uv0["sdf"],
         })
-        cavity = b.mix(s["cav_strength"], 1.0, at_hit["cavity"])
+        cavity = b.mix(b.mul(s["cav_strength"], fade), 1.0, at_hit["cavity"])
         depth_m = b.mul(b.sub(s["ref"], q_hit), d_eff, label="depth below the polygon")
 
     b.out("Parallax UV", "VECTOR", uv_hit)
